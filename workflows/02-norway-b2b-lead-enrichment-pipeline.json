@@ -1,0 +1,78 @@
+{
+  "name": "Norway Brreg -> Domain Enrich -> MX Verified B2B Lead Pipeline (vimplement Apify)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual / Scheduled Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/vimplement~norway-brreg-company-lead-registry-scraper/run-sync-get-dataset-items",
+        "sendQuery": true,
+        "queryParameters": { "parameters": [{ "name": "token", "value": "={{$env.APIFY_API_TOKEN}}" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"municipalityCodes\": [\"0301\"],\n  \"naceCodes\": [\"62.100\"],\n  \"orgForms\": [\"AS\"],\n  \"minEmployees\": 10,\n  \"maxResults\": 50\n}"
+      },
+      "id": "apify-brreg",
+      "name": "1. Pull Norwegian AS Companies + CEOs (Brreg)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const domains = items.map(i => (i.json.website || '').replace(/^https?:\\/\\//, '').replace(/\\/.*$/, '').trim()).filter(Boolean);\nreturn [{ json: { domains: [...new Set(domains)], rawCompanies: items.map(i => i.json) } }];"
+      },
+      "id": "extract-domains",
+      "name": "2. Extract Unique Company Domains",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/vimplement~website-contact-pixel-tech-enricher/run-sync-get-dataset-items",
+        "sendQuery": true,
+        "queryParameters": { "parameters": [{ "name": "token", "value": "={{$env.APIFY_API_TOKEN}}" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"urls\": {{JSON.stringify($json.domains.map(d => 'https://' + d))}}}"
+      },
+      "id": "apify-enrich",
+      "name": "3. Enrich Contacts & Tech Stack (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/vimplement~b2b-email-mx-smtp-deliverability-verifier/run-sync-get-dataset-items",
+        "sendQuery": true,
+        "queryParameters": { "parameters": [{ "name": "token", "value": "={{$env.APIFY_API_TOKEN}}" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"emails\": {{JSON.stringify($json.emails || [])}}}"
+      },
+      "id": "apify-verify-email",
+      "name": "4. Verify B2B Emails (MX/SPF/DMARC)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1160, 300]
+    }
+  ],
+  "connections": {
+    "Manual / Scheduled Trigger": { "main": [[{ "node": "1. Pull Norwegian AS Companies + CEOs (Brreg)", "type": "main", "index": 0 }]] },
+    "1. Pull Norwegian AS Companies + CEOs (Brreg)": { "main": [[{ "node": "2. Extract Unique Company Domains", "type": "main", "index": 0 }]] },
+    "2. Extract Unique Company Domains": { "main": [[{ "node": "3. Enrich Contacts & Tech Stack (Apify)", "type": "main", "index": 0 }]] },
+    "3. Enrich Contacts & Tech Stack (Apify)": { "main": [[{ "node": "4. Verify B2B Emails (MX/SPF/DMARC)", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1", "timezone": "Europe/Oslo" }
+}

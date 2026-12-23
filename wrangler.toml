@@ -1,0 +1,13 @@
+name = "nordic-tender-radar"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+APP_NAME = "Nordic Tender & Brreg Radar"
+PRICE_LABEL = "$29/mo"
+POLAR_CHECKOUT_URL = "https://polar.sh/"
+# Set POLAR_WEBHOOK_SECRET via `npx wrangler secret put POLAR_WEBHOOK_SECRET`
+
+[[kv_namespaces]]
+binding = "SUBSCRIBERS"
+id = "9e479af797ac4ee29cd30643a2f3adb1"

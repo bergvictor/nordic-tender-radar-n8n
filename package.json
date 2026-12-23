@@ -1,0 +1,17 @@
+{
+  "name": "nordic-tender-radar",
+  "version": "1.0.0",
+  "description": "Nordic Tender & Brreg Radar — Cloudflare Workers B2B Micro-SaaS MVP with Polar.sh Merchant-of-Record webhook verification + 3 commercial n8n workflow templates.",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

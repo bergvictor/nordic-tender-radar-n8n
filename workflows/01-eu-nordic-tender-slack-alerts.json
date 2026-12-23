@@ -1,0 +1,79 @@
+{
+  "name": "EU & Norway Public Tender Alerts -> Slack & Sheets (vimplement Apify)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 7 * * 1-5" }]
+        }
+      },
+      "id": "trigger-weekday-0700",
+      "name": "Weekday 07:00 CET Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/vimplement~eu-ted-public-procurement-tenders-api/run-sync-get-dataset-items",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [{ "name": "token", "value": "={{$env.APIFY_API_TOKEN}}" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"countries\": [\"NOR\", \"SWE\", \"DNK\"],\n  \"cpvCodes\": [\"72000000\"],\n  \"noticeTypes\": [\"cn-standard\"],\n  \"daysBack\": 7,\n  \"activeOnly\": true,\n  \"onlyNew\": true,\n  \"stateStoreName\": \"nordic-it-tenders-seen\",\n  \"maxResults\": 30\n}",
+        "options": { "timeout": 120000 }
+      },
+      "id": "apify-eu-ted",
+      "name": "Fetch New EU/Nordic Tenders (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [{ "value1": "={{$json.publicationNumber}}", "operation": "isNotEmpty" }]
+        }
+      },
+      "id": "filter-valid",
+      "name": "Only Non-Empty Notices",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "return items.map(({ json }) => ({\n  json: {\n    publicationNumber: json.publicationNumber,\n    title: json.title || 'Untitled Tender',\n    buyer: json.buyerName || 'Unknown Buyer',\n    country: json.buyerCountry || '',\n    buyerEmail: json.buyerEmail || '',\n    estimatedValue: json.estimatedValue ?? null,\n    currency: json.currency || 'EUR',\n    deadline: json.deadline || 'See notice',\n    url: json.url || `https://ted.europa.eu/en/notice/${json.publicationNumber}/html`,\n    slackText: `*New ${json.buyerCountry || 'EU'} Tender* — *${json.title}*\\n• Buyer: ${json.buyerName || 'N/A'} (${json.buyerEmail || 'no email'})\\n• Est. Value: ${json.estimatedValue ? json.estimatedValue.toLocaleString() + ' ' + (json.currency || '') : 'Undisclosed'}\\n• Deadline: ${json.deadline || 'Check notice'}\\n• Link: ${json.url || 'https://ted.europa.eu/en/notice/' + json.publicationNumber + '/html'}`\n  }\n}));"
+      },
+      "id": "format-alert",
+      "name": "Format Bid Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [940, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SLACK_WEBHOOK_URL}}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"text\": {{JSON.stringify($json.slackText)}}}"
+      },
+      "id": "post-slack",
+      "name": "Post to Slack Bid Channel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1180, 220]
+    }
+  ],
+  "connections": {
+    "Weekday 07:00 CET Schedule": { "main": [[{ "node": "Fetch New EU/Nordic Tenders (Apify)", "type": "main", "index": 0 }]] },
+    "Fetch New EU/Nordic Tenders (Apify)": { "main": [[{ "node": "Only Non-Empty Notices", "type": "main", "index": 0 }]] },
+    "Only Non-Empty Notices": { "main": [[{ "node": "Format Bid Alert", "type": "main", "index": 0 }], []] },
+    "Format Bid Alert": { "main": [[{ "node": "Post to Slack Bid Channel", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1", "timezone": "Europe/Oslo" }
+}

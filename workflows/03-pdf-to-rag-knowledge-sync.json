@@ -1,0 +1,44 @@
+{
+  "name": "PDF & Contract Webhook -> RAG Markdown Extractor (vimplement Apify)",
+  "nodes": [
+    {
+      "parameters": { "httpMethod": "POST", "path": "pdf-to-rag", "responseMode": "lastNode" },
+      "id": "webhook-pdf",
+      "name": "Incoming PDF URL Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/vimplement~document-to-markdown/run-sync-get-dataset-items",
+        "sendQuery": true,
+        "queryParameters": { "parameters": [{ "name": "token", "value": "={{$env.APIFY_API_TOKEN}}" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"urls\": [{{$json.body.pdfUrl ? JSON.stringify($json.body.pdfUrl) : '\"https://example.com/sample.pdf\"'}}]}"
+      },
+      "id": "apify-doc2md",
+      "name": "Extract Markdown & Tables (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const chunks = [];\nfor (const item of items) {\n  const md = String(item.json.markdown || item.json.text || '');\n  const size = 1800;\n  for (let i = 0; i < md.length; i += size) {\n    chunks.push({ json: { sourceUrl: item.json.url || null, chunkIndex: Math.floor(i / size), content: md.slice(i, i + size) } });\n  }\n}\nreturn chunks;"
+      },
+      "id": "chunk-rag",
+      "name": "Chunk Markdown for Vector DB / LLM",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [740, 300]
+    }
+  ],
+  "connections": {
+    "Incoming PDF URL Webhook": { "main": [[{ "node": "Extract Markdown & Tables (Apify)", "type": "main", "index": 0 }]] },
+    "Extract Markdown & Tables (Apify)": { "main": [[{ "node": "Chunk Markdown for Vector DB / LLM", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
