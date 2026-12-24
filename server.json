@@ -1,0 +1,17 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.bergvictor/nordic-tender-radar-n8n",
+  "title": "Nordic Tender & Brreg Radar x402 MCP",
+  "description": "EU TED tenders, Norway Brreg audited financials & buyer dossiers via Streamable HTTP MCP (x402).",
+  "repository": {
+    "url": "https://github.com/bergvictor/nordic-tender-radar-n8n",
+    "source": "github"
+  },
+  "version": "1.1.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://nordic-tender-radar.levitinvlad.workers.dev/mcp"
+    }
+  ]
+}

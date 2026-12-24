@@ -1,15 +1,52 @@
 /**
- * Nordic Tender & Brreg Radar — B2B Micro-SaaS Worker (Polar.sh MoR + Live Preview + Paid Pro API).
- * - Free landing page & 3-result live preview for EU/Nordic tenders (TED v3) + Norway company financials (Brreg).
- * - Polar.sh Standard Webhooks HMAC-SHA256 verification (/webhooks/polar) issuing/revoking subscriber keys.
+ * Nordic Tender & Brreg Radar — Dual-Monetized B2B Micro-SaaS Worker:
+ * 1. Instant Pay-Per-Call Base Mainnet USDC via x402 (PayAI + Ultravioleta failover) on /api/pro/* & /mcp.
+ * 2. Monthly Card Subscription ($29/mo) via Polar.sh MoR Standard Webhooks HMAC-SHA256 -> KV Bearer API keys.
  */
 
-const UA = 'NordicTenderRadar/1.0 (+https://github.com/bergvictor)';
+import { buildPaymentRequiredBody, handlePaidRequest, verifyAndExecutePaid } from './x402.js';
+
+const UA = 'NordicTenderRadar/1.1 (+https://github.com/bergvictor)';
 const TED_URL = 'https://api.ted.europa.eu/v3/notices/search';
 const BRREG_BASE = 'https://data.brreg.no';
+const SERVICE_NAME = 'Nordic Tender & Brreg Radar';
+
+const PRO_ROUTES = {
+  tenders: {
+    path: '/api/pro/tenders',
+    priceUsd: '0.02',
+    amountAtomic: '20000',
+    description: 'Full EU/Nordic TED v3 tender feed (up to 25 notices per call) — Pro API key or $0.02 Base USDC via x402.',
+  },
+  company: {
+    path: '/api/pro/company',
+    priceUsd: '0.02',
+    amountAtomic: '20000',
+    description: 'Official Norwegian Brreg entity + audited annual accounts — Pro API key or $0.02 Base USDC via x402.',
+  },
+  dossier: {
+    path: '/api/pro/dossier',
+    priceUsd: '0.05',
+    amountAtomic: '50000',
+    description: 'Combined Nordic Tender + Buyer Financial Health Dossier (EU TED tenders enriched with Norwegian Brreg revenue & operating profit) — Pro API key or $0.05 Base USDC via x402.',
+  },
+};
 
 function escHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function jsonRes(obj, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(obj, null, 2), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-PAYMENT, PAYMENT-SIGNATURE',
+      'Access-Control-Expose-Headers': 'PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE',
+      ...extraHeaders,
+    },
+  });
 }
 
 export async function verifyPolarWebhook(rawBody, headers, secret) {
@@ -97,9 +134,49 @@ async function fetchBrregSummary(orgNumber) {
   };
 }
 
+async function fetchBuyerByName(name) {
+  const q = String(name || '').trim();
+  if (q.length < 3) return null;
+  const res = await fetch(`${BRREG_BASE}/enhetsregisteret/api/enheter?navn=${encodeURIComponent(q)}&size=1`, {
+    headers: { Accept: 'application/json', 'User-Agent': UA },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) return null;
+  const data = await res.json();
+  const hit = data?._embedded?.enheter?.[0];
+  if (!hit?.organisasjonsnummer) return null;
+  return fetchBrregSummary(hit.organisasjonsnummer).catch(() => ({
+    orgNumber: hit.organisasjonsnummer,
+    name: hit.navn,
+    employees: hit.antallAnsatte ?? null,
+    city: hit.forretningsadresse?.poststed || null,
+  }));
+}
+
+async function fetchNordicDossier(country = 'NOR', keyword = 'software', limit = 5) {
+  const tenders = await fetchLivePreviewTenders(country, keyword, Math.max(1, Math.min(10, limit)));
+  const enriched = await Promise.all(
+    tenders.map(async (t) => ({
+      ...t,
+      buyerProfile: t.country === 'NOR' && t.buyer ? await fetchBuyerByName(t.buyer) : null,
+    })),
+  );
+  return { pro: true, country: country.toUpperCase(), keyword, count: enriched.length, dossiers: enriched };
+}
+
+function isPolarLive(env) {
+  const u = String(env.POLAR_CHECKOUT_URL || '').trim();
+  return /^https:\/\/(buy\.polar\.sh|polar\.sh\/[^/]+\/products\/|checkout\.polar\.sh)\S+/i.test(u);
+}
+
 function renderLanding(env) {
+  const polarReady = isPolarLive(env);
   const checkout = escHtml(env.POLAR_CHECKOUT_URL || 'https://polar.sh/');
   const price = escHtml(env.PRICE_LABEL || '$29/mo');
+  const primaryCta = polarReady
+    ? `<a class="cta" href="${checkout}" target="_blank" rel="noopener">Subscribe Pro API + n8n Pack (${price})</a>`
+    : `<a class="cta" href="#x402-instant">Start Instantly via x402 Base USDC ($0.02/call)</a>`;
+
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -110,21 +187,27 @@ function renderLanding(env) {
   .wrap{max-width:920px;margin:0 auto;padding:40px 20px}
   .badge{display:inline-block;padding:4px 10px;border-radius:999px;background:#132a4a;color:#38bdf8;font-size:12px;font-weight:600}
   h1{font-size:clamp(28px,4vw,42px);margin:14px 0 10px;line-height:1.15}
-  p.lead{color:#9fb2cc;font-size:18px;max-width:680px}
-  .cta{display:inline-block;margin-top:16px;padding:12px 22px;border-radius:10px;background:#38bdf8;color:#081221;font-weight:700;text-decoration:none}
-  .card{margin-top:28px;background:#111c30;border:1px solid #1e3152;border-radius:14px;padding:22px}
+  p.lead{color:#9fb2cc;font-size:18px;max-width:700px}
+  .cta-row{display:flex;gap:12px;flex-wrap:wrap;margin-top:18px}
+  .cta{display:inline-block;padding:12px 22px;border-radius:10px;background:#38bdf8;color:#081221;font-weight:700;text-decoration:none}
+  .cta.sec{background:#16243d;color:#e5edf7;border:1px solid #2b426a}
+  .card{margin-top:26px;background:#111c30;border:1px solid #1e3152;border-radius:14px;padding:22px}
   .row{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
   input,select,button{padding:10px 12px;border-radius:8px;border:1px solid #2b426a;background:#0b1220;color:#e5edf7;font-size:14px}
   button{background:#2563eb;border-color:#2563eb;font-weight:600;cursor:pointer}
   pre{background:#080e1a;border:1px solid #1a2a47;border-radius:10px;padding:14px;overflow:auto;font-size:13px;max-height:360px}
+  code{background:#080e1a;padding:2px 6px;border-radius:5px;color:#7dd3fc}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <span class="badge">LIVE EU TED v3 + NORWAY BRREG FINANCIALS</span>
+  <span class="badge">LIVE EU TED v3 + NORWAY BRREG AUDITED FINANCIALS · x402 + MCP READY</span>
   <h1>Win Nordic Public Tenders &amp; Vet Norwegian Companies Automatically</h1>
-  <p class="lead">Daily filtered EU/Nordic public procurement alerts, audited Norwegian annual accounts (Regnskapsregisteret), and plug-and-play n8n/API access. Powered by official government APIs — zero scraping breakage.</p>
-  <a class="cta" href="${checkout}" target="_blank" rel="noopener">Get Pro API + n8n Pack (${price})</a>
+  <p class="lead">Live European public procurement intelligence (TED v3), audited Norwegian annual accounts (Regnskapsregisteret), and combined Tender+Buyer Dossiers. Pay per call instantly with Base Mainnet USDC (x402) or unlock unlimited Pro API access (${price}).</p>
+  <div class="cta-row">
+    ${primaryCta}
+    <a class="cta sec" href="https://apify.com/vimplement/eu-ted-public-procurement-tenders-api" target="_blank" rel="noopener">Run on Apify Store</a>
+  </div>
 
   <div class="card">
     <h2>Live Free Preview (Top 3 Tenders)</h2>
@@ -145,9 +228,19 @@ function renderLanding(env) {
     <pre id="brregOut">Enter any 9-digit Norwegian organization number...</pre>
   </div>
 
+  <div class="card" id="x402-instant">
+    <h2>Instant Pay-Per-Call Pro Endpoints (Base Mainnet USDC via x402 or Bearer Pro Key)</h2>
+    <p class="lead" style="font-size:15px">Zero signup required for AI agents &amp; scripts — send an x402 Base Mainnet USDC payment header or a Polar.sh Pro Bearer token. Never settles on 404 or upstream errors.</p>
+    <ul>
+      <li><code>GET /api/pro/tenders?country=NOR&amp;keyword=software&amp;limit=25</code> — <strong>$0.02 USDC</strong></li>
+      <li><code>GET /api/pro/company?orgNumber=923609016</code> — <strong>$0.02 USDC</strong></li>
+      <li><code>GET /api/pro/dossier?country=NOR&amp;keyword=software&amp;limit=5</code> — <strong>$0.05 USDC</strong> (Tenders + matched Brreg buyer financials)</li>
+      <li><code>POST /mcp</code> — Streamable HTTP MCP server (<code>/.well-known/x402</code> &amp; <code>/llms.txt</code> discovery)</li>
+    </ul>
+  </div>
+
   <div class="card">
-    <h2>Plug-and-Play Apify Actors &amp; x402 Pay-Per-Call API</h2>
-    <p class="lead" style="font-size:15px">Prefer zero-subscription usage or n8n/Make batch pipelines? Use our live Apify Store Actors or call our x402 Base-USDC API directly with zero API key:</p>
+    <h2>Plug-and-Play Apify Actors &amp; Dedicated x402 APIs</h2>
     <ul>
       <li><a style="color:#38bdf8" href="https://apify.com/vimplement/eu-ted-public-procurement-tenders-api" target="_blank" rel="noopener">EU &amp; Norway TED Public Procurement Tenders API (Apify)</a></li>
       <li><a style="color:#38bdf8" href="https://apify.com/vimplement/norway-brreg-company-lead-registry-scraper" target="_blank" rel="noopener">Norway Brreg Company &amp; CEO Registry API (Apify)</a></li>
@@ -173,16 +266,91 @@ async function runBrreg(){
 </body></html>`;
 }
 
-export async function handleFetch(request, env = {}) {
+async function hasValidProKey(request, env) {
+  const auth = request.headers.get('Authorization') || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  if (!token || !env.SUBSCRIBERS) return false;
+  return Boolean(await env.SUBSCRIBERS.get(`key:${token}`));
+}
+
+async function handleProAccess({ request, env, routeSpec, handler, fetchImpl }) {
+  const hasBearer = (request.headers.get('Authorization') || '').startsWith('Bearer ');
+  if (hasBearer) {
+    if (!(await hasValidProKey(request, env))) return jsonRes({ error: 'Invalid or revoked Pro API key' }, 401);
+    try {
+      const data = await handler();
+      if (data === null) return jsonRes({ error: 'Not found' }, 404);
+      return jsonRes(data, 200);
+    } catch (err) {
+      return jsonRes({ error: err.message }, err.status || 502);
+    }
+  }
+  return handlePaidRequest({ request, env, routeSpec, handler, fetchImpl, serviceName: SERVICE_NAME });
+}
+
+const MCP_TOOLS = [
+  { name: 'pro_tenders', description: 'Search up to 25 live EU/Nordic TED v3 public tenders ($0.02 Base USDC via x402).', inputSchema: { type: 'object', properties: { country: { type: 'string' }, keyword: { type: 'string' }, limit: { type: 'integer' } } } },
+  { name: 'pro_company', description: 'Fetch official Norwegian Brreg audited company financials ($0.02 Base USDC via x402).', inputSchema: { type: 'object', required: ['orgNumber'], properties: { orgNumber: { type: 'string' } } } },
+  { name: 'pro_dossier', description: 'Combined Nordic Tender + matched Brreg buyer financial health dossier ($0.05 Base USDC via x402).', inputSchema: { type: 'object', properties: { country: { type: 'string' }, keyword: { type: 'string' }, limit: { type: 'integer' } } } },
+];
+
+async function handleMcp(request, env, origin, fetchImpl) {
+  if (request.method === 'GET') {
+    return jsonRes({ name: 'nordic-tender-radar', version: '1.1.0', protocol: 'mcp-streamable-http', x402: true, network: env.NETWORK || 'eip155:8453', tools: MCP_TOOLS.map((t) => t.name) });
+  }
+  let msg;
+  try { msg = await request.json(); } catch { return jsonRes({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } }, 400); }
+  const id = msg?.id ?? null;
+  if (msg?.method === 'notifications/initialized') return new Response(null, { status: 202, headers: { 'Access-Control-Allow-Origin': '*' } });
+  if (msg?.method === 'ping') return jsonRes({ jsonrpc: '2.0', id, result: {} });
+  if (msg?.method === 'initialize') {
+    return jsonRes({ jsonrpc: '2.0', id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'nordic-tender-radar', version: '1.1.0' } } });
+  }
+  if (msg?.method === 'tools/list') return jsonRes({ jsonrpc: '2.0', id, result: { tools: MCP_TOOLS } });
+  if (msg?.method === 'tools/call') {
+    const name = msg?.params?.name;
+    const args = msg?.params?.arguments || {};
+    const dispatch = {
+      pro_tenders: { routeSpec: PRO_ROUTES.tenders, resourceUrl: `${origin}/api/pro/tenders`, handler: async () => ({ pro: true, tenders: await fetchLivePreviewTenders(args.country || 'NOR', args.keyword || '', Number(args.limit || 25)) }) },
+      pro_company: { routeSpec: PRO_ROUTES.company, resourceUrl: `${origin}/api/pro/company`, handler: async () => { const c = await fetchBrregSummary(args.orgNumber || ''); return c ? { pro: true, company: c } : null; } },
+      pro_dossier: { routeSpec: PRO_ROUTES.dossier, resourceUrl: `${origin}/api/pro/dossier`, handler: () => fetchNordicDossier(args.country || 'NOR', args.keyword || 'software', Number(args.limit || 5)) },
+    }[name];
+    if (!dispatch) return jsonRes({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } }, 400);
+    const paymentRaw = msg?.params?._meta?.['x402/payment'] || request.headers.get('PAYMENT-SIGNATURE') || request.headers.get('X-PAYMENT');
+    const res = await verifyAndExecutePaid({ ...dispatch, paymentRaw, env, fetchImpl });
+    if (!res.ok) {
+      if (res.status === 402 && res.requirements) {
+        const prBody = buildPaymentRequiredBody(res.requirements, SERVICE_NAME);
+        const prHeader = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(prBody))));
+        return jsonRes({ jsonrpc: '2.0', id, error: { code: 402, message: res.error || 'Payment Required', data: prBody } }, 402, { 'PAYMENT-REQUIRED': prHeader });
+      }
+      return jsonRes({ jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: res.error, charged: false }) }] } });
+    }
+    return jsonRes({ jsonrpc: '2.0', id, result: { _meta: { 'x402/payment-response': res.receipt }, content: [{ type: 'text', text: JSON.stringify(res.data, null, 2) }] } });
+  }
+  return jsonRes({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${msg?.method}` } }, 404);
+}
+
+export async function handleFetch(request, env = {}, fetchImpl = fetch) {
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-PAYMENT, PAYMENT-SIGNATURE' } });
+  }
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '') || '/';
 
-  if (path === '/') {
-    return new Response(renderLanding(env), { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
-  }
+  if (path === '/') return new Response(renderLanding(env), { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
   if (path === '/health') {
-    return Response.json({ ok: true, app: env.APP_NAME || 'Nordic Tender & Brreg Radar', kvBound: Boolean(env.SUBSCRIBERS) });
+    return jsonRes({ ok: true, app: env.APP_NAME || SERVICE_NAME, kvBound: Boolean(env.SUBSCRIBERS), polarConfigured: isPolarLive(env), x402Enabled: true, network: env.NETWORK || 'eip155:8453' });
   }
+  if (path === '/.well-known/x402') {
+    return jsonRes({
+      version: 1,
+      resources: Object.values(PRO_ROUTES).map((r) => `GET ${url.origin}${r.path}`),
+      ownershipProofs: [],
+      instructions: `Nordic Tender & Brreg Radar — pay per call in Base Mainnet USDC (x402) or use a Polar.sh Pro API key. MCP: ${url.origin}/mcp`,
+    });
+  }
+  if (path === '/mcp') return handleMcp(request, env, url.origin, fetchImpl);
   if (path === '/robots.txt') {
     return new Response(`User-agent: *\nAllow: /\nSitemap: ${url.origin}/sitemap.xml\n`, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
   }
@@ -193,61 +361,64 @@ export async function handleFetch(request, env = {}) {
     return new Response([
       '# Nordic Tender & Brreg Radar',
       `Site: ${url.origin}`,
-      'Live EU public procurement tender alerts (TED Europa v3) + Norway Brreg audited financials.',
+      'Live EU public procurement tender alerts (TED Europa v3) + Norway Brreg audited financials + Combined Tender+Buyer Dossiers.',
       'Free preview endpoints:',
       `- GET ${url.origin}/api/preview/tenders?country=NOR&keyword=software`,
       `- GET ${url.origin}/api/preview/company?orgNumber=923609016`,
-      'Pro subscriber endpoints (Bearer API key issued via Polar.sh webhook):',
-      `- GET ${url.origin}/api/pro/tenders?country=NOR&keyword=software&limit=25`,
-      `- GET ${url.origin}/api/pro/company?orgNumber=923609016`,
-      'Pay-per-call x402 API (Base USDC): https://x402-nordic-eu-api.levitinvlad.workers.dev/llms.txt',
+      'Pro / x402 Base Mainnet USDC endpoints (accepts Bearer Pro key OR x402 PAYMENT-SIGNATURE / X-PAYMENT):',
+      `- GET ${url.origin}/api/pro/tenders?country=NOR&keyword=software&limit=25 ($0.02 USDC)`,
+      `- GET ${url.origin}/api/pro/company?orgNumber=923609016 ($0.02 USDC)`,
+      `- GET ${url.origin}/api/pro/dossier?country=NOR&keyword=software&limit=5 ($0.05 USDC)`,
+      `- POST ${url.origin}/mcp (Streamable HTTP MCP server)`,
       'Apify Store Actors: https://apify.com/vimplement',
     ].join('\n') + '\n', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
   }
-  if (path === '/api/pro/tenders' || path === '/api/pro/company') {
-    const auth = request.headers.get('Authorization') || '';
-    const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-    if (!token || !env.SUBSCRIBERS) return Response.json({ error: 'Valid Pro API key required' }, { status: 401 });
-    const rec = await env.SUBSCRIBERS.get(`key:${token}`);
-    if (!rec) return Response.json({ error: 'Invalid or revoked Pro API key' }, { status: 401 });
-    try {
-      if (path === '/api/pro/tenders') {
+  if (path === '/api/pro/tenders') {
+    return handleProAccess({
+      request, env, routeSpec: PRO_ROUTES.tenders, fetchImpl,
+      handler: async () => {
         const limit = Number(url.searchParams.get('limit') || 25);
         const tenders = await fetchLivePreviewTenders(url.searchParams.get('country') || 'NOR', url.searchParams.get('keyword') || '', limit);
-        return Response.json({ pro: true, count: tenders.length, tenders });
-      }
-      const data = await fetchBrregSummary(url.searchParams.get('orgNumber') || '');
-      if (!data) return Response.json({ error: 'Not found' }, { status: 404 });
-      return Response.json({ pro: true, company: data });
-    } catch (err) {
-      return Response.json({ error: err.message }, { status: err.status || 502 });
-    }
+        return { pro: true, count: tenders.length, tenders };
+      },
+    });
+  }
+  if (path === '/api/pro/company') {
+    return handleProAccess({
+      request, env, routeSpec: PRO_ROUTES.company, fetchImpl,
+      handler: async () => {
+        const data = await fetchBrregSummary(url.searchParams.get('orgNumber') || '');
+        return data ? { pro: true, company: data } : null;
+      },
+    });
+  }
+  if (path === '/api/pro/dossier') {
+    return handleProAccess({
+      request, env, routeSpec: PRO_ROUTES.dossier, fetchImpl,
+      handler: () => fetchNordicDossier(url.searchParams.get('country') || 'NOR', url.searchParams.get('keyword') || 'software', Number(url.searchParams.get('limit') || 5)),
+    });
   }
   if (path === '/api/preview/tenders') {
     try {
-      const tenders = await fetchLivePreviewTenders(
-        url.searchParams.get('country') || 'NOR',
-        url.searchParams.get('keyword') || 'software',
-        3,
-      );
-      return Response.json({ preview: true, limit: 3, count: tenders.length, tenders });
+      const tenders = await fetchLivePreviewTenders(url.searchParams.get('country') || 'NOR', url.searchParams.get('keyword') || 'software', 3);
+      return jsonRes({ preview: true, limit: 3, count: tenders.length, tenders });
     } catch (err) {
-      return Response.json({ error: err.message }, { status: 502 });
+      return jsonRes({ error: err.message }, 502);
     }
   }
   if (path === '/api/preview/company') {
     try {
       const data = await fetchBrregSummary(url.searchParams.get('orgNumber') || '');
-      if (!data) return Response.json({ error: 'Not found' }, { status: 404 });
-      return Response.json({ preview: true, company: data });
+      if (!data) return jsonRes({ error: 'Not found' }, 404);
+      return jsonRes({ preview: true, company: data });
     } catch (err) {
-      return Response.json({ error: err.message }, { status: err.status || 502 });
+      return jsonRes({ error: err.message }, err.status || 502);
     }
   }
   if (path === '/webhooks/polar' && request.method === 'POST') {
     const raw = await request.text();
     const sig = await verifyPolarWebhook(raw, request.headers, env.POLAR_WEBHOOK_SECRET);
-    if (!sig.ok) return Response.json({ ok: false, error: sig.reason }, { status: 401 });
+    if (!sig.ok) return jsonRes({ ok: false, error: sig.reason }, 401);
     const event = JSON.parse(raw);
     const type = event.type || '';
     const subId = event.data?.id || event.data?.customer_id || 'unknown';
@@ -266,9 +437,9 @@ export async function handleFetch(request, env = {}) {
       }
       await env.SUBSCRIBERS.delete(`sub:${subId}`);
     }
-    return Response.json({ ok: true, received: type });
+    return jsonRes({ ok: true, received: type });
   }
-  return Response.json({ error: 'Not found' }, { status: 404 });
+  return jsonRes({ error: 'Not found' }, 404);
 }
 
 export default { fetch: (req, env) => handleFetch(req, env) };

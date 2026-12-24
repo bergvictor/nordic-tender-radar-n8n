@@ -6,6 +6,11 @@ compatibility_date = "2026-12-01"
 APP_NAME = "Nordic Tender & Brreg Radar"
 PRICE_LABEL = "$29/mo"
 POLAR_CHECKOUT_URL = "https://polar.sh/"
+PAY_TO = "0xb7101421A2275B6C6c19F4bB4513c348337bBdfa"
+NETWORK = "eip155:8453"
+USDC_ASSET = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+FACILITATOR_URL = "https://facilitator.payai.network"
+FALLBACK_FACILITATOR_URL = "https://facilitator.ultravioletadao.xyz"
 # Set POLAR_WEBHOOK_SECRET via `npx wrangler secret put POLAR_WEBHOOK_SECRET`
 
 [[kv_namespaces]]

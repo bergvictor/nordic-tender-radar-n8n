@@ -24,7 +24,7 @@ test('All 3 commercial n8n workflows are valid JSON with nodes, connections, and
   }
 });
 
-test('Polar.sh webhook accepts valid HMAC-SHA256 signature and rejects tampered payload', async () => {
+test('Polar.sh webhook accepts valid HMAC-SHA256 signature, issues working Pro key, and rejects invalid Bearer/tampered payload', async () => {
   const secret = 'test_polar_secret_123';
   const body = JSON.stringify({ type: 'subscription.active', data: { id: 'sub_99', customer: { email: 'buyer@example.no' } } });
   const sig = await signWebhook(body, 'msg_1', '1798000000', secret);
@@ -47,9 +47,7 @@ test('Polar.sh webhook accepts valid HMAC-SHA256 signature and rejects tampered 
     env,
   );
   assert.equal(okRes.status, 200);
-  assert.ok(store.has('sub:sub_99'));
   const issuedKey = JSON.parse(store.get('sub:sub_99')).apiKey;
-  assert.ok(store.has(`key:${issuedKey}`));
 
   const proRes = await handleFetch(
     new Request('https://radar.example.workers.dev/api/pro/company?orgNumber=923609016', {
@@ -59,10 +57,15 @@ test('Polar.sh webhook accepts valid HMAC-SHA256 signature and rejects tampered 
   );
   assert.equal(proRes.status, 200);
 
-  const unauthRes = await handleFetch(new Request('https://radar.example.workers.dev/api/pro/company?orgNumber=923609016'), env);
-  assert.equal(unauthRes.status, 401);
+  const badKeyRes = await handleFetch(
+    new Request('https://radar.example.workers.dev/api/pro/company?orgNumber=923609016', {
+      headers: { Authorization: 'Bearer invalid_key' },
+    }),
+    env,
+  );
+  assert.equal(badKeyRes.status, 401);
 
-  const badRes = await handleFetch(
+  const badSigRes = await handleFetch(
     new Request('https://radar.example.workers.dev/webhooks/polar', {
       method: 'POST',
       headers: { 'webhook-id': 'msg_1', 'webhook-timestamp': '1798000000', 'webhook-signature': 'v1,invalid==' },
@@ -70,13 +73,57 @@ test('Polar.sh webhook accepts valid HMAC-SHA256 signature and rejects tampered 
     }),
     env,
   );
-  assert.equal(badRes.status, 401);
+  assert.equal(badSigRes.status, 401);
+});
+
+test('Pro endpoints and /mcp advertise x402 Base Mainnet 402 Payment Required & settle only on valid payment', async () => {
+  const env = { PAY_TO: '0xb7101421A2275B6C6c19F4bB4513c348337bBdfa', NETWORK: 'eip155:8453', FACILITATOR_URL: 'https://facilitator.mock' };
+
+  const res402 = await handleFetch(new Request('https://radar.example.workers.dev/api/pro/dossier?country=NOR&keyword=software'), env);
+  assert.equal(res402.status, 402);
+  assert.ok(res402.headers.get('PAYMENT-REQUIRED'));
+  const body402 = await res402.json();
+  assert.equal(body402.accepts[0].amount, '50000');
+  assert.equal(body402.accepts[0].payTo, env.PAY_TO);
+
+  const wk = await handleFetch(new Request('https://radar.example.workers.dev/.well-known/x402'), env);
+  assert.equal(wk.status, 200);
+  const wkJson = await wk.json();
+  assert.equal(wkJson.resources.length, 3);
+
+  const mcpList = await handleFetch(
+    new Request('https://radar.example.workers.dev/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    }),
+    env,
+  );
+  assert.equal(mcpList.status, 200);
+  assert.equal((await mcpList.json()).result.tools.length, 3);
+
+  let settled = false;
+  const mockFetch = async (u) => {
+    if (String(u).endsWith('/verify')) return new Response(JSON.stringify({ isValid: true, payer: '0x1111' }), { status: 200 });
+    if (String(u).endsWith('/settle')) { settled = true; return new Response(JSON.stringify({ success: true, transaction: '0xtx999' }), { status: 200 }); }
+    throw new Error(`Unexpected fetch ${u}`);
+  };
+  const paidRes = await handleFetch(
+    new Request('https://radar.example.workers.dev/api/pro/company?orgNumber=923609016', {
+      headers: { 'PAYMENT-SIGNATURE': btoa(JSON.stringify({ x402Version: 2, payload: { sig: 'ok' } })) },
+    }),
+    env,
+    mockFetch,
+  );
+  assert.equal(paidRes.status, 200);
+  assert.equal(settled, true);
+  assert.ok(paidRes.headers.get('PAYMENT-RESPONSE'));
 });
 
 test('Landing page and live Brreg preview return 200 with Equinor financials', async () => {
   const html = await handleFetch(new Request('https://radar.example.workers.dev/'), {});
   assert.equal(html.status, 200);
-  assert.ok((await html.text()).includes('Nordic Tender'));
+  assert.ok((await html.text()).includes('x402 Base USDC'));
 
   const brreg = await handleFetch(new Request('https://radar.example.workers.dev/api/preview/company?orgNumber=923609016'), {});
   assert.equal(brreg.status, 200);
