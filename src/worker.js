@@ -17,18 +17,33 @@ const PRO_ROUTES = {
     priceUsd: '0.02',
     amountAtomic: '20000',
     description: 'Full EU/Nordic TED v3 tender feed (up to 25 notices per call) — Pro API key or $0.02 Base USDC via x402.',
+    outputSchema: {
+      input: { type: 'http', method: 'GET', queryParams: { country: 'ISO-3 buyer country code (e.g. NOR, SWE, DNK, DEU)', keyword: 'Full-text search keyword (e.g. software, cloud)', limit: 'integer (1-25)' } },
+      output: { type: 'object', properties: { pro: { type: 'boolean' }, count: { type: 'integer' }, tenders: { type: 'array' } } },
+      example: { pro: true, count: 1, tenders: [{ publicationNumber: '123456-2026', title: 'Cloud platform tender', buyer: 'Statens vegvesen', country: 'NOR' }] },
+    },
   },
   company: {
     path: '/api/pro/company',
     priceUsd: '0.02',
     amountAtomic: '20000',
     description: 'Official Norwegian Brreg entity + audited annual accounts — Pro API key or $0.02 Base USDC via x402.',
+    outputSchema: {
+      input: { type: 'http', method: 'GET', queryParams: { orgNumber: '9-digit Norwegian organization number (e.g. 923609016)' } },
+      output: { type: 'object', properties: { pro: { type: 'boolean' }, company: { type: 'object', properties: { orgNumber: { type: 'string' }, name: { type: 'string' }, revenue: { type: 'number' }, operatingProfit: { type: 'number' } } } } },
+      example: { pro: true, company: { orgNumber: '923609016', name: 'EQUINOR ASA', currency: 'NOK', revenue: 1000000000 } },
+    },
   },
   dossier: {
     path: '/api/pro/dossier',
     priceUsd: '0.05',
     amountAtomic: '50000',
     description: 'Combined Nordic Tender + Buyer Financial Health Dossier (EU TED tenders enriched with Norwegian Brreg revenue & operating profit) — Pro API key or $0.05 Base USDC via x402.',
+    outputSchema: {
+      input: { type: 'http', method: 'GET', queryParams: { country: 'ISO-3 buyer country code (e.g. NOR, SWE)', keyword: 'Full-text search keyword (e.g. software)', limit: 'integer (1-10)' } },
+      output: { type: 'object', properties: { pro: { type: 'boolean' }, country: { type: 'string' }, keyword: { type: 'string' }, count: { type: 'integer' }, dossiers: { type: 'array' } } },
+      example: { pro: true, country: 'NOR', keyword: 'software', count: 1, dossiers: [{ publicationNumber: '123456-2026', buyer: 'Equinor ASA', buyerProfile: { orgNumber: '923609016', revenue: 1000000000 } }] },
+    },
   },
 };
 
@@ -339,15 +354,65 @@ export async function handleFetch(request, env = {}, fetchImpl = fetch) {
   const path = url.pathname.replace(/\/+$/, '') || '/';
 
   if (path === '/') return new Response(renderLanding(env), { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  if (path === '/favicon.ico' || path === '/favicon.svg') {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0b1220"/><circle cx="32" cy="32" r="18" fill="none" stroke="#38bdf8" stroke-width="5"/><circle cx="32" cy="32" r="5" fill="#38bdf8"/></svg>';
+    return new Response(svg, { headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' } });
+  }
+  if (path === '/openapi.json') {
+    const payTo = env.PAY_TO || '0xb7101421A2275B6C6c19F4bB4513c348337bBdfa';
+    const network = env.NETWORK || 'eip155:8453';
+    const asset = env.USDC_ASSET || '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+    const paidOp = (r, params) => ({
+      summary: r.description,
+      description: `${r.description} Never settles on 404 or upstream errors.`,
+      parameters: params,
+      'x-payment-info': {
+        price: { mode: 'fixed', amount: r.priceUsd, currency: 'USD' },
+        protocols: [{ x402: { network, asset, payTo } }],
+      },
+      responses: {
+        200: { description: 'Structured JSON response', content: { 'application/json': { schema: r.outputSchema?.output || { type: 'object' } } } },
+        402: { description: 'Payment Required (Base Mainnet USDC via x402)' },
+      },
+    });
+    return jsonRes({
+      openapi: '3.1.0',
+      info: {
+        title: SERVICE_NAME,
+        version: '1.1.0',
+        description: 'EU/Nordic TED v3 public procurement tenders, Norway Brreg audited accounts, and combined Buyer Dossiers over Base Mainnet USDC (x402) or Polar.sh Pro API keys.',
+        contact: {
+          name: 'Victor Berg',
+          url: 'https://github.com/bergvictor/nordic-tender-radar-n8n',
+          email: 'bergvictor1999@gmail.com',
+        },
+        'x-guidance': 'Use /api/pro/tenders for up to 25 live EU/Nordic public tenders ($0.02 USDC), /api/pro/company?orgNumber=<9-digits> for Norwegian audited annual accounts ($0.02 USDC), and /api/pro/dossier for tenders automatically enriched with Norwegian buyer financial profiles ($0.05 USDC). Free previews are available at /api/preview/tenders and /api/preview/company. Paid endpoints accept x402 Base Mainnet USDC or Bearer Pro keys and never settle on 404 or upstream errors.',
+      },
+      servers: [{ url: url.origin }],
+      paths: {
+        '/api/pro/tenders': { get: paidOp(PRO_ROUTES.tenders, [{ name: 'country', in: 'query', schema: { type: 'string', default: 'NOR' } }, { name: 'keyword', in: 'query', schema: { type: 'string', default: 'software' } }, { name: 'limit', in: 'query', schema: { type: 'integer', default: 25 } }]) },
+        '/api/pro/company': { get: paidOp(PRO_ROUTES.company, [{ name: 'orgNumber', in: 'query', required: true, schema: { type: 'string', pattern: '^[0-9]{9}$', example: '923609016' } }]) },
+        '/api/pro/dossier': { get: paidOp(PRO_ROUTES.dossier, [{ name: 'country', in: 'query', schema: { type: 'string', default: 'NOR' } }, { name: 'keyword', in: 'query', schema: { type: 'string', default: 'software' } }, { name: 'limit', in: 'query', schema: { type: 'integer', default: 5 } }]) },
+      },
+    });
+  }
+  if (path === '/.well-known/agent-card.json') {
+    return jsonRes({
+      name: SERVICE_NAME,
+      description: 'EU TED public tenders + Norway Brreg audited financials + Buyer Dossiers (x402 Base Mainnet USDC & MCP).',
+      url: url.origin,
+      version: '1.1.0',
+      capabilities: { streaming: false, pushNotifications: false },
+      skills: Object.entries(PRO_ROUTES).map(([id, r]) => ({ id, name: id, description: r.description })),
+    });
+  }
   if (path === '/health') {
     return jsonRes({ ok: true, app: env.APP_NAME || SERVICE_NAME, kvBound: Boolean(env.SUBSCRIBERS), polarConfigured: isPolarLive(env), x402Enabled: true, network: env.NETWORK || 'eip155:8453' });
   }
   if (path === '/.well-known/x402') {
     return jsonRes({
       version: 1,
-      resources: Object.values(PRO_ROUTES).map((r) => `GET ${url.origin}${r.path}`),
-      ownershipProofs: [],
-      instructions: `Nordic Tender & Brreg Radar — pay per call in Base Mainnet USDC (x402) or use a Polar.sh Pro API key. MCP: ${url.origin}/mcp`,
+      resources: Object.values(PRO_ROUTES).map((r) => `${url.origin}${r.path}`),
     });
   }
   if (path === '/mcp') return handleMcp(request, env, url.origin, fetchImpl);

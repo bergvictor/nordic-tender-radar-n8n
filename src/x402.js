@@ -20,7 +20,7 @@ function b64DecodeJson(raw) {
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
-export function buildPaymentRequirements({ resource, description, amountAtomic, payTo, network = 'eip155:8453', asset }) {
+export function buildPaymentRequirements({ resource, description, amountAtomic, payTo, network = 'eip155:8453', asset, outputSchema }) {
   return {
     scheme: 'exact',
     network,
@@ -32,6 +32,7 @@ export function buildPaymentRequirements({ resource, description, amountAtomic, 
     payTo,
     maxTimeoutSeconds: 60,
     asset,
+    ...(outputSchema ? { outputSchema } : {}),
     extra: { name: 'USD Coin', version: '2' },
   };
 }
@@ -42,6 +43,45 @@ export function buildPaymentRequiredBody(requirements, serviceName) {
     error: 'Payment Required (Pro Bearer key or Base Mainnet USDC via x402)',
     resource: { url: requirements.resource, description: requirements.description, mimeType: 'application/json', serviceName },
     accepts: [requirements],
+    ...(requirements.outputSchema
+      ? {
+          extensions: {
+            bazaar: {
+              info: {
+                input: requirements.outputSchema.input,
+                output: { type: 'json', example: requirements.outputSchema.example || { pro: true } },
+              },
+              schema: {
+                type: 'object',
+                properties: {
+                  input: {
+                    type: 'object',
+                    properties: {
+                      type: { type: 'string', const: 'http' },
+                      method: { type: 'string', const: 'GET' },
+                      queryParams: {
+                        type: 'object',
+                        properties: Object.fromEntries(
+                          Object.entries(requirements.outputSchema.input?.queryParams || {}).map(
+                            ([k, desc]) => [k, { type: String(desc).includes('integer') ? 'integer' : 'string', description: String(desc) }],
+                          ),
+                        ),
+                      },
+                    },
+                  },
+                  output: {
+                    type: 'object',
+                    properties: {
+                      type: { type: 'string', const: 'json' },
+                      example: requirements.outputSchema.output || { type: 'object' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        }
+      : {}),
   };
 }
 
@@ -82,6 +122,7 @@ export async function verifyAndExecutePaid({ resourceUrl, paymentRaw, env, route
     payTo,
     network,
     asset,
+    outputSchema: routeSpec.outputSchema,
   });
 
   if (!paymentRaw) return { ok: false, status: 402, requirements };
